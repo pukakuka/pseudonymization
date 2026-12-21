@@ -1,0 +1,18 @@
+data/
+results/raw/
+results/demo/
+
+# own extra experiments
+extra/
+logs/
+__pycache__/
+.env
+
+# LaTeX build
+report/*.aux
+report/*.log
+report/*.out
+report/*.toc
+report/*.fls
+report/*.fdb_latexmk
+report/*.synctex.gz

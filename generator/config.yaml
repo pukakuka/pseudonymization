@@ -1,0 +1,30 @@
+# Generator configuration. Every experiment uses this file with this seed.
+seed: 42
+servers: 40
+users: 500
+workstations: 160
+number_of_events: 50000
+simulated_events_per_second: 200  # spacing of event_time
+canary_rate: 0.003      # share of benign events performed by the canary identity
+benign_fail_rate: 0.03  # share of logins that fail once before succeeding
+
+attacks:
+  brute_force:    {count: 5, attempts: 30, spacing_seconds: 1.0}
+  password_spray: {count: 5, users: 40, spacing_seconds: 1.5}
+  port_scan:      {count: 5, ports: 60, spacing_seconds: 0.3}
+
+# Canary identity, if any of these strings appears in the masked output, masking leaked
+# the ip adress is from reserved address space so that we can detect it easily in the output
+# and so it does not collide with faker ip adresses
+canary:
+  user: user_canary_23
+  name: Mark Canaryman
+  email: mark.canaryman@example.com
+  host: canary-ws-23
+  ip: 192.0.2.23
+
+# race condition dataset generation
+# puts the same user multiple times in a row, round robin partitioning then sends them to different instances
+race:
+  entities: 2000
+  copies: 6
