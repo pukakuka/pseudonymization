@@ -1,0 +1,8 @@
+# One image for every Python component (generator, masker, depseudo, detector, tools).
+FROM python:3.12-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt \
+ && python -m spacy download en_core_web_md
+COPY . .
+ENV PYTHONPATH=/app PYTHONUNBUFFERED=1

@@ -1,0 +1,142 @@
+# Templates
+# Base of every Python component, the project is mounted so data, results and logs stay on the host
+x-app: &app
+  image: pdi-app
+  build: .
+  volumes: ["./:/app"]
+
+# Dapr sidecar, gives a service access to Vault and Redis, starts only after the keys are in Vault
+x-daprd: &daprd
+  image: daprio/daprd:1.15.5
+  volumes: ["./dapr/components:/components:ro"]
+  depends_on:
+    redis: {condition: service_started}
+    vault-init: {condition: service_completed_successfully}
+
+# Masker settings, ${NER:-on} takes NER from the shell and uses on if it is not set
+x-masker: &masker
+  <<: *app
+  environment:
+    STRATEGY: ${STRATEGY:-A}            # none | A | B
+    NER: ${NER:-on}                     # on | off
+    RACE_PROTECTION: ${RACE_PROTECTION:-on}
+    BATCH: ${BATCH:-64}                 # max messages per batch
+    BATCH_WAIT_MS: ${BATCH_WAIT_MS:-5}  # max wait for a batch in ms
+  depends_on:
+    kafka-init: {condition: service_completed_successfully}
+
+services:
+  # Single Kafka node, works as broker and controller
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      # default is 3 replicas, not possible with one broker
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      # maskers get their partitions right after start
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  # Creates the topics once and exits
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on: {kafka: {condition: service_healthy}}
+    entrypoint: ["sh", "-c", "for t in raw-logs masked-logs alerts; do /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $$t --partitions 6 --replication-factor 1; done"]
+
+  # Vault for Strategy B
+  redis:
+    image: redis:7.4-alpine
+
+  # Secret store for the keys, IN MEMORY ONLY
+  vault:
+    image: hashicorp/vault:1.18
+    command: server -dev -dev-listen-address=0.0.0.0:8200
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: dev-only-root-token   # dev-mode token, not a real secret
+    cap_add: [IPC_LOCK]
+    healthcheck:
+      test: ["CMD-SHELL", "VAULT_ADDR=http://127.0.0.1:8200 vault status"]
+      interval: 2s
+      retries: 30
+
+  # Generates random keys into Vault
+  vault-init:
+    image: hashicorp/vault:1.18
+    depends_on: {vault: {condition: service_healthy}}
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: dev-only-root-token
+    entrypoint:
+      - sh
+      - -c
+      - >
+        vault kv get secret/dapr/pseudo >/dev/null 2>&1 ||
+        vault kv put secret/dapr/pseudo
+        hmac_key=$$(head -c32 /dev/urandom | base64)
+        index_key=$$(head -c32 /dev/urandom | base64)
+        enc_key=$$(head -c32 /dev/urandom | base64)
+        analyst_token=$$(head -c24 /dev/urandom | base64 | tr '+/' '-_') >/dev/null
+        && echo "keys present in Vault"
+
+  # Each masker has its own dapr sidecar and shares its network
+  masker-1-dapr: &masker-dapr
+    <<: *daprd
+    command: ["./daprd", "--app-id", "masker", "--resources-path", "/components", "--dapr-http-port", "3500", "--log-level", "warn"]
+  masker-1:
+    <<: *masker
+    command: ["python", "-m", "masker.masker", "masker-1"]
+    network_mode: "service:masker-1-dapr"
+
+  masker-2-dapr: *masker-dapr
+  masker-2:
+    <<: *masker
+    command: ["python", "-m", "masker.masker", "masker-2"]
+    network_mode: "service:masker-2-dapr"
+
+  # Extra instances for experiments (--profile scale)
+  masker-3-dapr: {<<: *masker-dapr, profiles: [scale]}
+  masker-3:
+    <<: *masker
+    profiles: [scale]
+    command: ["python", "-m", "masker.masker", "masker-3"]
+    network_mode: "service:masker-3-dapr"
+  masker-4-dapr: {<<: *masker-dapr, profiles: [scale]}
+  masker-4:
+    <<: *masker
+    profiles: [scale]
+    command: ["python", "-m", "masker.masker", "masker-4"]
+    network_mode: "service:masker-4-dapr"
+
+  # Reverse lookup for depsedonymization
+  depseudo-dapr:
+    <<: *daprd
+    command: ["./daprd", "--app-id", "depseudo", "--resources-path", "/components", "--dapr-http-port", "3500", "--log-level", "warn"]
+    ports: ["8000:8000"]
+  depseudo:
+    <<: *app
+    command: ["python", "-m", "depseudo.depseudo"]
+    network_mode: "service:depseudo-dapr"
+
+  # Detects the artificial attacks in masked-logs and writes them to alerts
+  detector:
+    <<: *app
+    command: ["python", "-m", "detector.detector"]
+    depends_on:
+      kafka-init: {condition: service_completed_successfully}
+
+  # for instance docker compose run --rm tools python -m generator.generator generate
+  # Kafka available only inside the docker network, we cannot access it from outside
+  # we must use the generateor / streaming directly via these tools calls
+  tools:
+    <<: *app
+    profiles: [tools]

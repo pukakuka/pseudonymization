@@ -1,0 +1,8 @@
+confluent-kafka==2.16.2
+requests==2.34.2
+cryptography==51.0.1
+Faker==40.69.0
+PyYAML==6.0.4
+presidio-analyzer==2.2.366
+spacy==3.8.21
+matplotlib==3.11.2
