@@ -7,13 +7,15 @@
 import glob
 import json
 import os
+import re
 import statistics
 
 import matplotlib.pyplot as plt
 
 from bench.consistency import check_consistency
 from detector.detector import Detector, evaluate_alerts
-from leakage.leakage import FIELDS, check_leakage
+from leakage.leakage import FIELDS, check_leakage, extract_candidates
+from masker.text import FIELDS as ENTITY_FIELDS, Ner, apply_spans, rule_spans
 
 RAW_RESULTS_DIR = "results/raw"
 OUTPUT_DIR = "results"
@@ -98,6 +100,31 @@ def get_values(items, *keys):
     return picked
 
 
+def build_unprotected_utility_rows(truth):
+    # Builds the rows of table 4 for Strategy B without race protection
+    rows = []
+    for config in ("B-unprotected-p2", "B-unprotected-p4"):
+        # the real output and the worst case, where every instance has its own pseudonyms
+        real_results = []
+        worst_results = []
+        for rep_dir in find_repetition_dirs("utility", config):
+            events = load_events(f"{rep_dir}/masked.jsonl")
+            real_results.append(run_detector(events, truth))
+
+            for event in events:
+                for field in ENTITY_FIELDS:
+                    if event.get(field):
+                        event[field] += event["_instance"]
+            worst_results.append(run_detector(events, truth))
+
+        for name, results in ((config, real_results), (f"{config} worst case", worst_results)):
+            if results:
+                rows.append([name, format_mean_and_std(get_values(results, "detection_rate"), 2),
+                             f"{format_mean_and_std(get_values(results, 'detected'), 1)} / {results[0]['attacks']}",
+                             format_mean_and_std(get_values(results, "false_alarms"), 1)])
+    return rows
+
+
 def plot_overhead(measurements):
     # Creates the overhead plot, throughput on the left, latency on the right
     config_names = list(measurements)
@@ -169,6 +196,7 @@ def build_overhead_leakage_and_utility_tables(truth):
         return [], []
 
     plot_overhead(measurements)
+    unprotected_rows = build_unprotected_utility_rows(truth)
 
     overhead_lines = format_table(
         f"1. Overhead (2 instances, mean +/- std over {max_runs} runs)",
@@ -179,7 +207,7 @@ def build_overhead_leakage_and_utility_tables(truth):
         ["Config", "Field", "Leaking events", "Distinct identities", "Canaries"], leakage_rows)
     utility_lines = format_table(
         "4. Utility (detector on pipeline output; `none` = unmasked input)",
-        ["Config", "Detection rate", "Detected / attacks", "False alarms"], utility_rows)
+        ["Config", "Detection rate", "Detected / attacks", "False alarms"], utility_rows + unprotected_rows)
 
     # consistency is table 2, so it goes between these two parts
     return overhead_lines, leakage_lines + utility_lines
@@ -224,13 +252,120 @@ def build_consistency_table():
         "mid-run; rescale = 2 instances, masker-3 added mid-run. `+keyed` = input partitioned by user.")
 
 
+def count_wrong_persons(masked_events, raw_messages, person_names):
+    # Counts the events where NER masked something else as a person, for instance a username
+    wrong_events = 0
+    for event in masked_events:
+        masked_persons = len(re.findall(r"person_[0-9a-f]{16}", event["msg"]))
+        real_persons = len(extract_candidates(raw_messages[event["event_id"]]) & person_names)
+        if masked_persons > real_persons:
+            wrong_events += 1
+    return wrong_events
+
+
+def build_ner_models_table(truth):
+    # Builds table 5 from the runs with different NER models
+    rows = []
+
+    raw_messages = {}
+    for event in load_events("data/events.jsonl"):
+        raw_messages[event["event_id"]] = event["msg"]
+    person_names = set(truth["identities"]["person"])
+
+    for model_name in ("en_core_web_sm", "en_core_web_md", "en_core_web_lg"):
+        rep_dirs = find_repetition_dirs("ner-models", model_name)
+        if not rep_dirs:
+            continue
+
+        throughput_summaries = load_summaries(rep_dirs, "throughput")
+        latency_summaries = load_summaries(rep_dirs, "latency")
+        leakage_results = []
+        wrong_persons = []
+        for rep_dir in rep_dirs:
+            events = load_events(f"{rep_dir}/throughput/masked.jsonl")
+            leakage_results.append(check_leakage(events, truth)["msg"])
+            wrong_persons.append(count_wrong_persons(events, raw_messages, person_names))
+
+        rows.append([model_name,
+                     format_mean_and_std(get_values(throughput_summaries, "throughput")),
+                     format_mean_and_std(get_values(latency_summaries, "lat_p50_ms"), 1),
+                     format_mean_and_std(get_values(latency_summaries, "lat_p99_ms"), 1),
+                     format_mean_and_std(get_values(leakage_results, "events_leaking")),
+                     format_identities(leakage_results[0]), format_canaries(leakage_results[0]),
+                     format_mean_and_std(wrong_persons)])
+
+    if not rows:
+        return []
+
+    return format_table(
+        "5. NER models (Strategy A, 2 instances, leakage in msg)",
+        ["Model", "Throughput [events/s]", "Latency p50 [ms]", "Latency p99 [ms]", "Leaking events",
+         "Distinct identities", "Canaries", "Events with a wrong person"], rows)
+
+
+def build_rules_and_ner_table(truth):
+    # Builds table 6, masks msg of the whole dataset with the masker code but without Kafka
+    # NER only is not a masker setting, so it cannot be measured in the pipeline
+    events = load_events("data/events.jsonl")
+
+    identities = set()
+    for values in truth["identities"].values():
+        identities.update(values)
+
+    # the same model and batch size as the masker defaults
+    ner = Ner("en_core_web_lg")
+    ner_spans = []
+    for start in range(0, len(events), 64):
+        ner_spans += ner.spans([event["msg"] for event in events[start:start + 64]])
+
+    rows = []
+    for mode, use_rules, use_ner in (("rules only", True, False), ("NER only", False, True),
+                                     ("rules + NER", True, True)):
+        masked_events = []
+        # real identity -> everything it was masked as, more than one item means more pseudonyms
+        masked_as = {}
+
+        def pseudonymizer(entity_type, value):
+            # the pseudonym depends on the type and on the exact masked value
+            for identity in extract_candidates(value) & identities:
+                masked_as.setdefault(identity, set()).add((entity_type, value))
+            return f"<{entity_type}>"
+
+        for event, event_ner_spans in zip(events, ner_spans):
+            spans = []
+            if use_rules:
+                spans += rule_spans(event["msg"], event)
+            if use_ner:
+                spans += event_ner_spans
+
+            # structured fields are masked too, so their pseudonyms are compared with the ones in msg
+            for field, entity_type in ENTITY_FIELDS.items():
+                if event.get(field):
+                    pseudonymizer(entity_type, event[field])
+            masked_events.append({"msg": apply_spans(event["msg"], spans, pseudonymizer)})
+
+        inconsistent_count = 0
+        for variants in masked_as.values():
+            if len(variants) > 1:
+                inconsistent_count += 1
+
+        leakage = check_leakage(masked_events, truth)["msg"]
+        rows.append([mode, str(leakage["events_leaking"]), format_identities(leakage), format_canaries(leakage),
+                     f"{inconsistent_count} of {len(identities)}"])
+
+    return format_table(
+        "6. Rules and NER (msg of the whole dataset, masked without Kafka)",
+        ["Masking", "Leaking events", "Distinct identities", "Canaries", "Entities with more pseudonyms"], rows)
+
+
 def main():
     os.makedirs(f"{OUTPUT_DIR}/plots", exist_ok=True)
     truth = json.load(open("data/truth.json"))
 
     overhead_lines, leakage_and_utility_lines = build_overhead_leakage_and_utility_tables(truth)
 
-    all_lines = (["# Experiment results", ""] + overhead_lines + build_consistency_table() + leakage_and_utility_lines)
+    all_lines = (["# Experiment results", ""] + overhead_lines + build_consistency_table() + leakage_and_utility_lines
+                 + build_ner_models_table(truth) + build_rules_and_ner_table(truth))
     open(f"{OUTPUT_DIR}/tables.md", "w").write("\n".join(all_lines) + "\n")
     print(open(f"{OUTPUT_DIR}/tables.md").read())
 

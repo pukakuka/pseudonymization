@@ -4,11 +4,11 @@
 
 | Config | Throughput [events/s] | Latency p50 [ms] | Latency p99 [ms] |
 |---|---|---|---|
-| none | 87226 +/- 18383 | 14.6 +/- 0.3 | 22.7 +/- 0.5 |
-| A | 57693 +/- 1550 | 15.2 +/- 0.0 | 23.7 +/- 0.2 |
-| A+NER | 3036 +/- 287 | 19.7 +/- 1.1 | 44.0 +/- 8.1 |
-| B | 33710 +/- 3865 | 15.0 +/- 0.0 | 24.2 +/- 0.6 |
-| B+NER | 2672 +/- 98 | 18.8 +/- 0.5 | 36.3 +/- 7.5 |
+| none | 73703 +/- 21114 | 14.7 +/- 0.2 | 24.3 +/- 1.1 |
+| A | 57034 +/- 1635 | 15.0 +/- 0.1 | 23.6 +/- 0.6 |
+| A+NER | 3041 +/- 105 | 20.0 +/- 2.8 | 82.8 +/- 88.6 |
+| B | 23039 +/- 3302 | 15.3 +/- 0.2 | 55.4 +/- 32.1 |
+| B+NER | 2519 +/- 70 | 19.1 +/- 0.9 | 67.3 +/- 38.1 |
 
 Throughput: full dataset sent at max rate. Latency: 10 000 events sent at 500 events/s.
 
@@ -50,7 +50,7 @@ Scenarios: p2/p4 = 2/4 instances; restart = 2 instances, masker-2 killed and res
 | A+NER (rules + NER) | user | 0 +/- 0 | 0 | 0 |
 | A+NER (rules + NER) | src_ip | 0 +/- 0 | 0 | 0 |
 | A+NER (rules + NER) | host | 0 +/- 0 | 0 | 0 |
-| A+NER (rules + NER) | msg | 275 +/- 0 | person: 37 | 0 |
+| A+NER (rules + NER) | msg | 151 +/- 0 | person: 19 | 0 |
 | B (rules only) | user | 0 +/- 0 | 0 | 0 |
 | B (rules only) | src_ip | 0 +/- 0 | 0 | 0 |
 | B (rules only) | host | 0 +/- 0 | 0 | 0 |
@@ -58,7 +58,7 @@ Scenarios: p2/p4 = 2/4 instances; restart = 2 instances, masker-2 killed and res
 | B+NER (rules + NER) | user | 0 +/- 0 | 0 | 0 |
 | B+NER (rules + NER) | src_ip | 0 +/- 0 | 0 | 0 |
 | B+NER (rules + NER) | host | 0 +/- 0 | 0 | 0 |
-| B+NER (rules + NER) | msg | 275 +/- 0 | person: 37 | 0 |
+| B+NER (rules + NER) | msg | 151 +/- 0 | person: 19 | 0 |
 
 ## 4. Utility (detector on pipeline output; `none` = unmasked input)
 
@@ -69,4 +69,24 @@ Scenarios: p2/p4 = 2/4 instances; restart = 2 instances, masker-2 killed and res
 | A+NER | 1.00 +/- 0.00 | 15 / 15 | 0.0 +/- 0.0 |
 | B | 1.00 +/- 0.00 | 15 / 15 | 0.0 +/- 0.0 |
 | B+NER | 1.00 +/- 0.00 | 15 / 15 | 0.0 +/- 0.0 |
+| B-unprotected-p2 | 1.00 +/- 0.00 | 15.0 +/- 0.0 / 15 | 0.0 +/- 0.0 |
+| B-unprotected-p2 worst case | 1.00 +/- 0.00 | 15.0 +/- 0.0 / 15 | 0.0 +/- 0.0 |
+| B-unprotected-p4 | 1.00 +/- 0.00 | 15.0 +/- 0.0 / 15 | 0.0 +/- 0.0 |
+| B-unprotected-p4 worst case | 0.93 +/- 0.00 | 14.0 +/- 0.0 / 15 | 0.0 +/- 0.0 |
+
+## 5. NER models (Strategy A, 2 instances, leakage in msg)
+
+| Model | Throughput [events/s] | Latency p50 [ms] | Latency p99 [ms] | Leaking events | Distinct identities | Canaries | Events with a wrong person |
+|---|---|---|---|---|---|---|---|
+| en_core_web_sm | 2247 +/- 518 | 20.5 +/- 2.2 | 47.7 +/- 18.3 | 547 +/- 0 | person: 52 | 0 | 3499 +/- 0 |
+| en_core_web_md | 2610 +/- 183 | 19.7 +/- 1.2 | 39.8 +/- 9.2 | 275 +/- 0 | person: 37 | 0 | 16 +/- 0 |
+| en_core_web_lg | 2633 +/- 86 | 21.1 +/- 2.7 | 59.7 +/- 5.7 | 151 +/- 0 | person: 19 | 0 | 24 +/- 0 |
+
+## 6. Rules and NER (msg of the whole dataset, masked without Kafka)
+
+| Masking | Leaking events | Distinct identities | Canaries | Entities with more pseudonyms |
+|---|---|---|---|---|
+| rules only | 10100 | email: 501, host: 40, person: 501, user: 488 | Mark Canaryman, mark.canaryman@example.com, user_canary_23 | 0 of 1880 |
+| NER only | 151 | person: 19 | 0 | 133 of 1880 |
+| rules + NER | 151 | person: 19 | 0 | 89 of 1880 |
 

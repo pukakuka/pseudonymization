@@ -3,7 +3,9 @@
 
     overhead     stats of each strategy with and without NER, throughput and latency
     consistency  test same pseudonym === same value with several instances, restart and rescale
-    python3 experiments/run_experiments.py overhead|consistency|all [--reps 3]
+    ner-models   stats of Strategy A with a small, medium and large NER model
+    utility      attack dataset through Strategy B without race protection, for the detector
+    python3 experiments/run_experiments.py overhead|consistency|ner-models|utility|all [--reps 3]
     Results go to results/raw/<experiment>/<config>/rep<k>/, with summary.json and masked.jsonl.
 """
 import argparse
@@ -79,7 +81,7 @@ def run_benchmark(out_dir, file, rate=0, limit=0, partitioning="roundrobin"):
 
 
 def run_overhead_experiment(reps):
-    # Runs every config twice, throughput at max rate and latency at a fixed rate
+    # Runs every strategy with and without NER
 
     # name, masker settings
     configs = [
@@ -89,17 +91,33 @@ def run_overhead_experiment(reps):
         ("B", {"STRATEGY": "B", "NER": "off"}),
         ("B+NER", {"STRATEGY": "B", "NER": "on"}),
     ]
+    run_throughput_and_latency("overhead", configs, reps)
+
+
+def run_ner_models_experiment(reps):
+    # Runs Strategy A with NER models of different sizes
+
+    # name, masker settings
+    configs = []
+    for model_name in ("en_core_web_sm", "en_core_web_md", "en_core_web_lg"):
+        configs.append((model_name, {"STRATEGY": "A", "NER": "on", "NER_MODEL": model_name}))
+    run_throughput_and_latency("ner-models", configs, reps)
+
+
+def run_throughput_and_latency(experiment, configs, reps):
+    # Runs every config twice on 2 instances, throughput at max rate and latency at a fixed rate
+
     # events per second and number of events for the latency runs
     lat_rate = 500
     lat_events = 10000
 
     for name, env in configs:
         for repetition in range(1, reps + 1):
-            print(f"[overhead] {name} rep {repetition}", flush=True)
+            print(f"[{experiment}] {name} rep {repetition}", flush=True)
             prepare_clean_run()
             start_maskers(MASKERS[:2], env)
 
-            run_dir = os.path.join(PROJECT_ROOT_DIR, "results/raw/overhead", name, f"rep{repetition}")
+            run_dir = os.path.join(PROJECT_ROOT_DIR, "results/raw", experiment, name, f"rep{repetition}")
             run_benchmark(os.path.join(run_dir, "throughput"), "data/events.jsonl")
             run_benchmark(os.path.join(run_dir, "latency"), "data/events.jsonl", rate=lat_rate, limit=lat_events)
 
@@ -150,9 +168,24 @@ def run_consistency_experiment(reps):
                 benchmark_thread.join()
 
 
+def run_utility_experiment(reps):
+    # Runs the dataset with attacks through Strategy B without race protection on 2 and 4 instances
+    # the detector is evaluated on the output in analyze.py, the other strategies use the overhead runs
+    env = {"STRATEGY": "B", "RACE_PROTECTION": "off", "NER": "off"}
+
+    for instance_count in (2, 4):
+        name = f"B-unprotected-p{instance_count}"
+        for repetition in range(1, reps + 1):
+            print(f"[utility] {name} rep {repetition}", flush=True)
+            prepare_clean_run()
+            start_maskers(MASKERS[:instance_count], env)
+            run_benchmark(os.path.join(PROJECT_ROOT_DIR, "results/raw/utility", name, f"rep{repetition}"),
+                          "data/events.jsonl")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("experiment", choices=["overhead", "consistency", "all"])
+    parser.add_argument("experiment", choices=["overhead", "consistency", "ner-models", "utility", "all"])
     parser.add_argument("--reps", type=int, default=3)
     args = parser.parse_args()
 
@@ -169,6 +202,12 @@ def main():
 
     if args.experiment in ("consistency", "all"):
         run_consistency_experiment(args.reps)
+
+    if args.experiment in ("ner-models", "all"):
+        run_ner_models_experiment(args.reps)
+
+    if args.experiment in ("utility", "all"):
+        run_utility_experiment(args.reps)
 
     # back to the default system with 2 maskers
     prepare_clean_run()
