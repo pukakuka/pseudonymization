@@ -4,11 +4,12 @@
     Settings come from environment variables set in docker-compose.yml
     STRATEGY        none, A (HMAC) or B (vault)
     NER             on or off
+    NER_MODEL       spaCy model for NER
     RACE_PROTECTION on or off, only for Strategy B
     BATCH           max number of messages in one batch
     BATCH_WAIT_MS   max wait for one batch in milliseconds
     Keys come from the Dapr secret store
-    Defaults: STRATEGY=A, NER=on, RACE_PROTECTION=on, BATCH=64, BATCH_WAIT_MS=5
+    Defaults: STRATEGY=A, NER=on, NER_MODEL=en_core_web_lg, RACE_PROTECTION=on, BATCH=64, BATCH_WAIT_MS=5
 """
 import json
 import os
@@ -31,6 +32,7 @@ else:
 KAFKA = os.environ.get("KAFKA", "kafka:9092")
 STRATEGY = os.environ.get("STRATEGY", "A")
 USE_NER = os.environ.get("NER", "on") == "on"
+NER_MODEL = os.environ.get("NER_MODEL", "en_core_web_lg")
 RACE_PROTECTION = os.environ.get("RACE_PROTECTION", "on") == "on"
 
 # NER runs once per batch, the batch waits at most BATCH_WAIT_MS,
@@ -128,8 +130,8 @@ def main():
     ner_state = "off"
 
     if USE_NER and pseudonymizer:
-        ner = Ner()
-        ner_state = "on"
+        ner = Ner(NER_MODEL)
+        ner_state = NER_MODEL
 
     # group.id, all maskers share one group, so Kafka splits the partitions between them
     # auto.offset.reset, only for the first start on a fresh Kafka, the masker then reads

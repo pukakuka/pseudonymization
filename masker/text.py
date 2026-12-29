@@ -62,15 +62,13 @@ def apply_spans(text, spans, pseudonymizer):
 class Ner:
     """NER model for the free text, Presidio with a spaCy model and two extra pattern recognizers"""
 
-    def __init__(self):
+    def __init__(self, model_name):
         # imported here, so Presidio is only loaded when the masker runs with NER on
         from presidio_analyzer import AnalyzerEngine, BatchAnalyzerEngine, Pattern, PatternRecognizer
         from presidio_analyzer.nlp_engine import NlpEngineProvider
 
-        # spaCy model en_core_web_md, smaller and faster than the Presidio default en_core_web_lg
-        # got better throughput
         nlp_configuration = {"nlp_engine_name": "spacy",
-                             "models": [{"lang_code": "en", "model_name": "en_core_web_md"}]}
+                             "models": [{"lang_code": "en", "model_name": model_name}]}
         nlp_engine = NlpEngineProvider(nlp_configuration=nlp_configuration).create_engine()
         analyzer = AnalyzerEngine(nlp_engine=nlp_engine)
 

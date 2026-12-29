@@ -19,6 +19,7 @@ x-masker: &masker
   environment:
     STRATEGY: ${STRATEGY:-A}            # none | A | B
     NER: ${NER:-on}                     # on | off
+    NER_MODEL: ${NER_MODEL:-en_core_web_lg}  # en_core_web_sm | en_core_web_md | en_core_web_lg
     RACE_PROTECTION: ${RACE_PROTECTION:-on}
     BATCH: ${BATCH:-64}                 # max messages per batch
     BATCH_WAIT_MS: ${BATCH_WAIT_MS:-5}  # max wait for a batch in ms
