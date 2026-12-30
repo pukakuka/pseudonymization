@@ -55,14 +55,14 @@ run 'grep -E "e0000136|e0000151" results/demo/masked.jsonl'
 
 # ======
 # Step 3
-step "[Step 3] Authorised de-pseudonymization (and a denied one) + access log"
+step "[Step 3] Authorised de-pseudonymization + a denied one + access log"
 run 'TOKEN=$(docker compose exec -T -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN=dev-only-root-token vault vault kv get -field=analyst_token secret/dapr/pseudo)'
 
 run 'P=$(grep e0000136 results/demo/masked.jsonl | grep -o "user_[0-9a-f]*" | head -1)'
 
 run 'curl -s localhost:8000/reveal -H "Authorization: Bearer $TOKEN" -H "X-Analyst: analyst1" -d "{\"pseudonym\": \"$P\", \"reason\": \"incident INC-42\"}"'
 
-run 'curl -s localhost:8000/reveal -H "Authorization: Bearer guess" -H "X-Analyst: mallory" -d "{\"pseudonym\": \"$P\", \"reason\": \"curious\"}"'
+run 'curl -s localhost:8000/reveal -H "Authorization: Bearer MISSING" -H "X-Analyst: marko" -d "{\"pseudonym\": \"$P\", \"reason\": \"curious\"}"'
 
 run 'tail -2 logs/access.log'
 
