@@ -1,6 +1,7 @@
 # Consistent Pseudonymization in a Parallel Log Stream
 
 - Author: Marko Olešák (xolesa00)
+- Github repository: https://github.com/pukakuka/pseudonymization
 
 This project aims to mask personal data in a stream of security logs with several parallel maskers, while ensuring that one original value gets the same pseudonym. Strategy A computes the pseudonym using an HMAC with a secret key, Strategy B stores random pseudonyms in an encrypted vault in Redis. Personal data in free texts are found by a NER model, using Presidio with spaCy. The design and the results are described in the report.
 
