@@ -37,7 +37,7 @@ run 'docker compose run --rm tools python -m bench.load --limit 3000 --out resul
 
 # ======
 # Step 1
-step "[Step 1] A log line before and after masking (free-text field included)"
+step "[Step 1] A log line before and after masking"
 
 # the dataset is always the same, so the event ids are fixed
 run 'grep e0000009 data/events.jsonl | python3 -m json.tool'
